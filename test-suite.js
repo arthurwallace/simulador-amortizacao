@@ -196,6 +196,34 @@ async function runTestSuite() {
   console.log('Renderização do Real Ledger executou com sucesso (sem erros de fmt.currency)!');
   console.log('✅ Teste 2 passou com sucesso! Saldo e KPIs bateram 100% com o Itaú!\n');
 
+  // Teste 2.1: Recálculo manual e saldo oficial do PDF
+  console.log('--- Teste 2.1: Recálculo manual com correção e saldo oficial ---');
+  const savedLedgerState = window.realLedgerState;
+  window.realLedgerState = {
+    contract: { loanAmount: 1000, totalTerm: 3, startDate: '2026-01-26' },
+    transactions: [
+      { id: 'init', type: 'contract_init', date: '2026-01-26', balanceAfter: 1000 },
+      { id: 'amort', type: 'amortization', date: '2026-02-01', operationAmount: 100, balanceAfter: 800, status: 'Paga' },
+      { id: 'official', type: 'installment', installmentNumber: 1, date: '2026-02-26', amortization: 10, correctionIndex: 1, balanceAfter: 880, status: 'Paga' },
+      { id: 'amort2', type: 'amortization', date: '2026-03-01', operationAmount: 50, balanceAfter: 700, status: 'Paga' },
+      { id: 'manual', type: 'installment', installmentNumber: 2, date: '2026-03-26', amortization: 20, correctionIndex: 1.001, status: 'Paga' }
+    ],
+    metrics: {}
+  };
+  recalculateRealLedger();
+  const manualBalance = window.realLedgerState.metrics.currentBalance;
+  console.log('Saldo calculado do lançamento manual:', manualBalance);
+  if (manualBalance !== 810.83) throw new Error(`Lançamento manual deveria corrigir o saldo para 810,83; obtido: ${manualBalance}`);
+  if (
+    window.realLedgerState.transactions.find(t => t.id === 'amort').balanceAfter !== 900 ||
+    window.realLedgerState.transactions.find(t => t.id === 'amort2').balanceAfter !== 830
+  ) {
+    throw new Error('Amortizações manuais não deveriam preservar saldos obsoletos previamente gravados');
+  }
+  window.realLedgerState = savedLedgerState;
+  recalculateRealLedger();
+  console.log('✅ Teste 2.1 passou com sucesso! O saldo manual é recalculado e o saldo oficial preservado!\n');
+
   // Teste 3: Parser do Extrato PDF
   console.log('--- Teste 3: Leitor Automático do PDF Oficial (DDC Itaú) ---');
   const buf = fs.readFileSync('exemplo-ddc-itau.pdf');
@@ -230,11 +258,83 @@ async function runTestSuite() {
   if (parsed.amortizations.length !== 16) throw new Error('Deveria ter extraído 16 amortizações extras');
   console.log('✅ Teste 3 passou com sucesso! Todas as 16 amortizações e 118 parcelas extraídas do PDF!\n');
 
+  const parsedAmortization = parseDdcText(
+    'Operação: Amortizacao reducao de prazo recurso proprio Data: 05/11/2026 Juros Pró-rata: 9,66 Atualização monetária: 1,61 Valor da Operação: 3.127,90'
+  ).amortizations[0];
+  if (
+    parsedAmortization.operationAmount !== 3116.63 ||
+    parsedAmortization.totalDisbursed !== 3127.90
+  ) {
+    throw new Error('A amortização do PDF deve subtrair juros e atualização do valor da operação sem somá-los novamente');
+  }
+
+  // Teste 3.1: Reconciliação deve substituir os dados divergentes pelos valores oficiais
+  console.log('--- Teste 3.1: Reconciliação dos valores oficiais do PDF ---');
+  const originalLedgerState = window.realLedgerState;
+  window.realLedgerState = {
+    contract: { loanAmount: 135310.81, totalTerm: 118, startDate: '2025-02-26' },
+    transactions: [
+      { id: 'init', type: 'contract_init', date: '2025-02-26', balanceAfter: 135310.81 },
+      { id: 'inst20', type: 'installment', installmentNumber: 20, date: '2026-10-26', amortization: 1380.72, interest: 1316.53, correctionIndex: 1.001026, totalPaid: 2728.39, balanceAfter: 135310.81, status: 'Paga' },
+      { id: 'amortNov', type: 'amortization', date: '2026-11-05', operationAmount: 3127.90, proRataInterest: 9.66, monetaryCorrection: 1.61, totalPaid: 3139.17, balanceAfter: 129066.76, status: 'Paga' },
+      { id: 'inst21', type: 'installment', installmentNumber: 21, date: '2026-11-26', dueDate: '2026-11-26', amortization: 1380.72, interest: 1303.23, correctionIndex: 1, totalPaid: 2714.55, balanceAfter: 132549.37, status: 'Paga' }
+    ],
+    metrics: {}
+  };
+  recalculateRealLedger();
+  const reconciliationPdf = {
+    contract: {},
+    installments: [{
+      installmentNumber: 21,
+      dueDate: '2026-11-26',
+      amortization: 1408.57,
+      interest: 1275.25,
+      correctionIndex: 1.001599,
+      mip: 13.65,
+      dfi: 17.08,
+      status: 'Paga',
+      totalAmount: 2714.55,
+      outstandingBalance: 130996.99
+    }],
+    amortizations: [{
+      date: '2026-11-05',
+      operationAmount: 3116.63,
+      sourceOperationAmount: 3127.90,
+      proRataInterest: 9.66,
+      monetaryCorrection: 1.61,
+      totalDisbursed: 3127.90,
+      description: 'Amortização redução de prazo recurso próprio'
+    }]
+  };
+  const reconciliationDiffs = detectDivergences(reconciliationPdf);
+  window.realLedgerState.pendingDivergences = reconciliationDiffs;
+  window.realLedgerState.pendingExtractedDdc = reconciliationPdf;
+  window.realLedgerState.selectedDivergenceChoices = Object.fromEntries(reconciliationDiffs.map(d => [d.id, 'pdf']));
+  window.applyDivergenceDecisions();
+  const reconciledInstallment = window.realLedgerState.transactions.find(t => t.installmentNumber === 21);
+  const reconciledAmortization = window.realLedgerState.transactions.find(t => t.type === 'amortization' && t.date === '2026-11-05');
+  if (
+    reconciledInstallment.amortization !== 1408.57 ||
+    reconciledInstallment.balanceAfter !== 130996.99 ||
+    window.realLedgerState.metrics.currentBalance !== 130996.99
+  ) {
+    throw new Error('A reconciliação não atualizou a parcela e o saldo oficial do PDF');
+  }
+  if (reconciledAmortization.operationAmount !== 3116.63 || reconciledAmortization.totalPaid !== 3127.90) {
+    throw new Error('A reconciliação não aplicou o abatimento correto de juros e atualização da amortização');
+  }
+  window.realLedgerState = originalLedgerState;
+  recalculateRealLedger();
+  console.log('✅ Teste 3.1 passou com sucesso! Parcela #21, saldo e amortização foram atualizados pelo PDF!\n');
+
   // Teste 4: Detecção de Divergências
   console.log('--- Teste 4: Detecção de Divergências e Novos Lançamentos ---');
-  // Se o PDF for idêntico ao estado atual, zero divergências críticas
+  // Os lançamentos antigos usam o valor bruto do PDF como principal e devem ser reconciliados.
   const diffsZero = detectDivergences(parsed);
-  console.log('Divergências com estado sincronizado:', diffsZero.length);
+  console.log('Divergências legadas identificadas para correção:', diffsZero.length);
+  if (!diffsZero.some(d => d.type === 'update_amort_prorata')) {
+    throw new Error('Deveria detectar amortizações legadas com valores de principal divergentes do PDF');
+  }
 
   // Agora vamos simular uma nova amortização no PDF e uma nova parcela paga para testar a reconciliação
   const simulatedPdf = JSON.parse(JSON.stringify(parsed));
@@ -527,8 +627,8 @@ async function runTestSuite() {
     console.log(` • Início do Plano Recorrente após o sync: Parcela #${recurringAfterSync.firstPayment} (valor = R$ ${recurringAfterSync.value})`);
     console.log(` • Aporte Pontual Futuro Parcela #23 preservado: valor = R$ ${futurePunctualP23.value}`);
 
-    if (Math.abs(realAmortP21.value - 3116.15) > 0.01) {
-      throw new Error(`Amortização real da parcela 21 deveria ser 3116.15, obtido: ${realAmortP21.value}`);
+    if (Math.abs(realAmortP21.value - 3116.63) > 0.01) {
+      throw new Error(`Amortização real da parcela 21 deveria ser 3116.63, obtido: ${realAmortP21.value}`);
     }
     if (recurringAfterSync.firstPayment !== 22) {
       throw new Error(`Plano recorrente deveria ter sido ajustado para iniciar na parcela 22, mas está na ${recurringAfterSync.firstPayment}`);

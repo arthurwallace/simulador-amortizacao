@@ -785,12 +785,10 @@ function recalculateRealLedger() {
 
     if (tx.type === 'amortization') {
       const opVal = tx.operationAmount || 0;
-      if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
-        balance = tx.balanceAfter;
-      } else {
-        balance = Math.max(0, balance - opVal);
-        tx.balanceAfter = Math.round(balance * 100) / 100;
-      }
+      balance = tx.status === 'Cancelada'
+        ? balance
+        : Math.max(0, Math.round((balance - opVal) * 100) / 100);
+      tx.balanceAfter = balance;
       
       const proRata = tx.proRataInterest || 0;
       const tr = tx.monetaryCorrection || 0;
@@ -810,13 +808,17 @@ function recalculateRealLedger() {
       const interestVal = tx.interest || 0;
       const fees = (tx.mip || 0) + (tx.dfi || 0);
 
-      if (tx.status === 'Paga') {
+      if (tx.status === 'Cancelada') {
+        tx.balanceAfter = Math.round(balance * 100) / 100;
+      } else if (tx.status === 'Paga') {
         if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
           balance = tx.balanceAfter;
         } else {
-          balance = Math.max(0, balance - amortVal);
-          tx.balanceAfter = Math.round(balance * 100) / 100;
+          const correctionIndex = Number(tx.correctionIndex) > 0 ? Number(tx.correctionIndex) : 1;
+          const correctedBalance = Math.round(balance * correctionIndex * 100) / 100;
+          balance = Math.max(0, Math.round((correctedBalance - amortVal) * 100) / 100);
         }
+        tx.balanceAfter = Math.round(balance * 100) / 100;
 
         totalRegularAmort += amortVal;
         totalAmortized += amortVal;
@@ -828,12 +830,10 @@ function recalculateRealLedger() {
         lastPaidDate = tx.date;
       } else {
         // Parcela projetada
-        if (tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
-          balance = tx.balanceAfter;
-        } else {
-          balance = Math.max(0, balance - amortVal);
-          tx.balanceAfter = Math.round(balance * 100) / 100;
-        }
+        const correctionIndex = Number(tx.correctionIndex) > 0 ? Number(tx.correctionIndex) : 1;
+        const correctedBalance = Math.round(balance * correctionIndex * 100) / 100;
+        balance = Math.max(0, Math.round((correctedBalance - amortVal) * 100) / 100);
+        tx.balanceAfter = balance;
       }
     }
   });
@@ -1204,6 +1204,7 @@ window.saveRealAmortizationModal = function() {
       tx.subType = subType;
       tx.proRataInterest = proRata;
       tx.monetaryCorrection = tr;
+      delete tx.sourceOperationAmount;
       tx.description = notes;
       delete tx.balanceAfter; // Força recálculo encadeado do saldo devedor
     }
@@ -1345,6 +1346,7 @@ window.saveRealInstallmentModal = function() {
       tx.totalPaid = total;
       tx.status = status;
       tx.description = `Parcela Mensal #${num}`;
+      delete tx.balanceAfter;
     }
   } else {
     const newTx = {
@@ -2005,16 +2007,18 @@ function parseDdcText(fullText) {
       const corrM = line.match(/Atualização monetária:\s*([\d.,]+)/i);
 
       if (dateM && valM) {
-        const opVal = parseBrazilianNumber(valM[1]);
+        const sourceOperationAmount = parseBrazilianNumber(valM[1]);
         const jurosVal = jurosM ? parseBrazilianNumber(jurosM[1]) : 0;
         const corrVal = corrM ? parseBrazilianNumber(corrM[1]) : 0;
+        const operationAmount = Math.max(0, Math.round((sourceOperationAmount - jurosVal - corrVal) * 100) / 100);
         result.amortizations.push({
           date: parseBrazilianDate(dateM[1]),
           dateBR: dateM[1],
-          operationAmount: opVal,
+          operationAmount,
+          sourceOperationAmount,
           proRataInterest: jurosVal,
           monetaryCorrection: corrVal,
-          totalDisbursed: Math.round((opVal + jurosVal + corrVal) * 100) / 100,
+          totalDisbursed: sourceOperationAmount,
           description: 'Amortização redução de prazo recurso próprio'
         });
       }
@@ -2078,11 +2082,29 @@ function detectDivergences(extracted) {
       } else if (match.status !== 'Paga') {
         divergences.push({
           id: `diff_inst_status_${inst.installmentNumber}`,
-          type: 'update_installment_status',
+          type: 'update_installment',
           title: `Atualização de Status da Parcela #${inst.installmentNumber}`,
           itemDesc: `A parcela consta como PAGA no extrato bancário.`,
           systemVal: `Status Atual: ${match.status}`,
           pdfVal: `Status no PDF: Paga (${window.fmt.currency(inst.totalAmount)})`,
+          data: inst
+        });
+      } else if (
+        Math.abs((match.amortization || 0) - inst.amortization) > 0.01 ||
+        Math.abs((match.interest || 0) - inst.interest) > 0.01 ||
+        Math.abs((match.correctionIndex || 0) - inst.correctionIndex) > 0.000001 ||
+        Math.abs((match.mip || 0) - inst.mip) > 0.01 ||
+        Math.abs((match.dfi || 0) - inst.dfi) > 0.01 ||
+        Math.abs((match.totalPaid || 0) - inst.totalAmount) > 0.01 ||
+        Math.abs((match.balanceAfter || 0) - inst.outstandingBalance) > 0.01
+      ) {
+        divergences.push({
+          id: `diff_inst_update_${inst.installmentNumber}`,
+          type: 'update_installment',
+          title: `Atualização da Parcela #${inst.installmentNumber}`,
+          itemDesc: 'Os dados da parcela diferem do extrato oficial.',
+          systemVal: `Saldo: ${window.fmt.currency(match.balanceAfter || 0)}`,
+          pdfVal: `Saldo no PDF: ${window.fmt.currency(inst.outstandingBalance)}`,
           data: inst
         });
       }
@@ -2091,7 +2113,12 @@ function detectDivergences(extracted) {
 
   // 2. Verificar novas amortizações extras
   extracted.amortizations.forEach((am, idx) => {
-    const match = currentTxs.find(t => t.type === 'amortization' && t.date === am.date && Math.abs(t.operationAmount - am.operationAmount) < 1.0);
+    const sameDate = currentTxs.filter(t => t.type === 'amortization' && t.date === am.date);
+    const match = sameDate.find(t =>
+      Math.abs((t.sourceOperationAmount || t.operationAmount || 0) - (am.sourceOperationAmount || am.operationAmount)) < 1.0 ||
+      Math.abs((t.totalPaid || 0) - am.totalDisbursed) < 1.0 ||
+      Math.abs((t.operationAmount || 0) - am.operationAmount) < 1.0
+    ) || (sameDate.length === 1 ? sameDate[0] : null);
     if (!match) {
       divergences.push({
         id: `diff_amort_new_${idx}`,
@@ -2103,8 +2130,12 @@ function detectDivergences(extracted) {
         data: am
       });
     } else {
-      // Verificar se houve divergência nos juros pró-rata
-      if (Math.abs((match.proRataInterest || 0) - (am.proRataInterest || 0)) > 0.05) {
+      if (
+        Math.abs((match.operationAmount || 0) - am.operationAmount) > 0.01 ||
+        Math.abs((match.proRataInterest || 0) - am.proRataInterest) > 0.01 ||
+        Math.abs((match.monetaryCorrection || 0) - am.monetaryCorrection) > 0.01 ||
+        Math.abs((match.totalPaid || 0) - am.totalDisbursed) > 0.01
+      ) {
         divergences.push({
           id: `diff_amort_prorata_${idx}`,
           type: 'update_amort_prorata',
@@ -2129,7 +2160,10 @@ function detectDivergences(extracted) {
         itemDesc: 'Divergência entre o saldo calculado no sistema e o saldo registrado no extrato oficial do banco.',
         systemVal: window.fmt.currency(metrics.currentBalance),
         pdfVal: window.fmt.currency(lastPaidPdfInst.outstandingBalance),
-        data: { targetBalance: lastPaidPdfInst.outstandingBalance }
+        data: {
+          targetBalance: lastPaidPdfInst.outstandingBalance,
+          installmentNumber: lastPaidPdfInst.installmentNumber
+        }
       });
     }
   }
@@ -2276,6 +2310,23 @@ window.applyDivergenceDecisions = function() {
           tx.totalPaid = inst.totalAmount;
           tx.amortization = inst.amortization;
           tx.interest = inst.interest;
+          tx.balanceAfter = inst.outstandingBalance;
+        }
+      } else if (d.type === 'update_installment') {
+        const inst = d.data;
+        const tx = window.realLedgerState.transactions.find(t => t.type === 'installment' && t.installmentNumber === inst.installmentNumber);
+        if (tx) {
+          tx.dueDate = inst.dueDate;
+          tx.date = inst.dueDate;
+          tx.status = 'Paga';
+          tx.amortization = inst.amortization;
+          tx.interest = inst.interest;
+          tx.correctionIndex = inst.correctionIndex;
+          tx.mip = inst.mip;
+          tx.dfi = inst.dfi;
+          tx.operationAmount = inst.amortization;
+          tx.totalPaid = inst.totalAmount;
+          tx.balanceAfter = inst.outstandingBalance;
         }
       } else if (d.type === 'new_amortization') {
         const am = d.data;
@@ -2286,6 +2337,7 @@ window.applyDivergenceDecisions = function() {
           date: am.date,
           description: am.description || 'Amortização redução de prazo recurso próprio',
           operationAmount: am.operationAmount,
+          sourceOperationAmount: am.sourceOperationAmount,
           proRataInterest: am.proRataInterest,
           monetaryCorrection: am.monetaryCorrection,
           totalPaid: am.totalDisbursed,
@@ -2293,9 +2345,20 @@ window.applyDivergenceDecisions = function() {
         });
       } else if (d.type === 'update_amort_prorata') {
         const { tx, extracted: am } = d.data;
+        tx.operationAmount = am.operationAmount;
+        tx.sourceOperationAmount = am.sourceOperationAmount;
         tx.proRataInterest = am.proRataInterest;
         tx.monetaryCorrection = am.monetaryCorrection;
-        tx.totalPaid = Math.round((tx.operationAmount + am.proRataInterest + am.monetaryCorrection) * 100) / 100;
+        tx.totalPaid = am.totalDisbursed;
+      } else if (d.type === 'balance_divergence') {
+        const target = d.data;
+        const tx = window.realLedgerState.transactions.find(t =>
+          t.type === 'installment' && t.installmentNumber === target.installmentNumber
+        );
+        if (tx) {
+          tx.status = 'Paga';
+          tx.balanceAfter = target.targetBalance;
+        }
       }
     }
   });
