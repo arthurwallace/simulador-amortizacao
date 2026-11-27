@@ -106,7 +106,7 @@ async function runTestSuite() {
   };
   vm.createContext(browserCtx);
 
-  const scripts = ['calculation-engine.js', 'app.js', 'real-ledger.js'];
+  const scripts = ['calculation-engine.js', 'app.js', 'real-ledger.js', 'cloud-sync.js'];
   for (const s of scripts) {
     const code = fs.readFileSync(s, 'utf8');
     vm.runInContext(code, browserCtx);
@@ -115,6 +115,62 @@ async function runTestSuite() {
   browserCtx.window.switchMainTab('realLedger');
   browserCtx.window.switchMainTab('simulator');
   console.log('✅ Scripts carregados e executados em escopo compartilhado de navegador sem nenhum SyntaxError!\n');
+
+  console.log('--- Teste: PIN da sincronização invalida o status anterior ---');
+  const syncStatusKeys = [
+    'amort_cloud_pin',
+    'amort_cloud_last_sync_ts',
+    'amort_cloud_last_remote_ts'
+  ];
+  const previousSyncStatus = Object.fromEntries(
+    syncStatusKeys.map(key => [key, browserCtx.localStorage.getItem(key)])
+  );
+  browserCtx.localStorage.setItem('amort_cloud_pin', 'pin-antigo');
+  browserCtx.localStorage.setItem('amort_cloud_last_sync_ts', '2026-11-27T00:00:00.000Z');
+  browserCtx.localStorage.setItem('amort_cloud_last_remote_ts', '2026-11-27T00:00:00.000Z');
+  browserCtx.cloudSync.setPin('pin-novo');
+  if (
+    browserCtx.localStorage.getItem('amort_cloud_last_sync_ts') ||
+    browserCtx.localStorage.getItem('amort_cloud_last_remote_ts')
+  ) {
+    throw new Error('Trocar o PIN não deveria manter o indicador de sincronização anterior');
+  }
+  syncStatusKeys.forEach(key => {
+    const previousValue = previousSyncStatus[key];
+    if (previousValue === null) browserCtx.localStorage.removeItem(key);
+    else browserCtx.localStorage.setItem(key, previousValue);
+  });
+  console.log('✅ A troca do PIN limpa o status de sincronização antigo!\n');
+
+  console.log('--- Teste: API de sincronização exige chave configurada e correspondente ---');
+  const workerSource = fs.readFileSync('./_worker.js', 'utf8');
+  const pagesApiSource = fs.readFileSync('./functions/api/sync.js', 'utf8');
+  const workerModule = await import(`data:text/javascript;base64,${Buffer.from(workerSource).toString('base64')}`);
+  const pagesApiModule = await import(`data:text/javascript;base64,${Buffer.from(pagesApiSource).toString('base64')}`);
+  const mockKv = { get: async () => null, put: async () => {} };
+  const syncRoutes = [
+    {
+      name: 'Worker',
+      handle: (request, env) => workerModule.default.fetch(request, env, {})
+    },
+    {
+      name: 'Pages Function',
+      handle: (request, env) => pagesApiModule.onRequest({ request, env })
+    }
+  ];
+  for (const route of syncRoutes) {
+    const makeRequest = pin => new Request('https://simulador.example/api/sync', {
+      method: 'GET',
+      headers: pin ? { 'x-sync-pin': pin } : {}
+    });
+    const missingSecret = await route.handle(makeRequest('qualquer-pin'), { AMORT_KV: mockKv });
+    const incorrectPin = await route.handle(makeRequest('pin-incorreto'), { SYNC_PIN: 'pin-correto', AMORT_KV: mockKv });
+    const correctPin = await route.handle(makeRequest('pin-correto'), { SYNC_PIN: 'pin-correto', AMORT_KV: mockKv });
+    if (missingSecret.status !== 503 || incorrectPin.status !== 401 || correctPin.status !== 200) {
+      throw new Error(`${route.name} não está validando a chave de sincronização corretamente`);
+    }
+  }
+  console.log('✅ As duas rotas recusam configuração ausente e PIN incorreto!\n');
 
   // Teste 0: Modularidade do Motor de Cálculo Financeiro (CalculationEngine)
   console.log('--- Teste 0: Modularidade do CalculationEngine ---');

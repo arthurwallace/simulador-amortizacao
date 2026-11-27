@@ -1078,9 +1078,9 @@
           <label class="input-label" for="cloudModalPin">
             Chave de Acesso / PIN de Sincronização
           </label>
-          <input type="password" id="cloudModalPin" class="input-control" placeholder="Digite uma senha pessoal (ex: 1234)" onchange="saveCloudSyncSettings()">
+          <input type="password" id="cloudModalPin" class="input-control" placeholder="Digite a chave configurada no Cloudflare" onchange="saveCloudSyncSettings()">
           <small style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">
-            Use a mesma chave em todos os seus aparelhos para acessar os seus dados.
+            Deve ser igual à variável <code>SYNC_PIN</code> do Cloudflare e usada em todos os dispositivos.
           </small>
         </div>
 
@@ -1117,7 +1117,7 @@
                 <li>KV namespace: <code>AMORT_KV</code></li>
               </ul>
             </li>
-            <li>(Opcional para segurança): Em <b>Settings &gt; Environment variables</b>, adicione a variável <code>SYNC_PIN</code> com o seu PIN.</li>
+            <li>Em <b>Settings &gt; Variables and Secrets</b>, configure <code>SYNC_PIN</code> com uma chave forte. A sincronização fica desativada se essa variável não estiver configurada no Worker.</li>
           </ol>
         </details>
       </div>

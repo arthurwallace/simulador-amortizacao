@@ -31,19 +31,27 @@ async function handleSyncRequest(request, env) {
     return new Response(null, { headers: corsHeaders });
   }
 
-  // 1. Verificação de Chave de Acesso / PIN (se configurada)
-  const configuredSecret = env.SYNC_PIN || env.SYNC_SECRET;
-  if (configuredSecret) {
-    const clientPin = request.headers.get('x-sync-pin') || request.headers.get('x-sync-secret');
-    if (!clientPin || clientPin.trim() !== configuredSecret.trim()) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: 'Chave de Acesso / PIN inválida. Verifique o PIN configurado no simulador.'
-      }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
+  // 1. Require a server-side PIN; never expose the shared KV without authentication.
+  const configuredSecret = String(env.SYNC_PIN || '').trim() || String(env.SYNC_SECRET || '').trim();
+  if (!configuredSecret) {
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'Sincronização desativada: configure SYNC_PIN nas variáveis do Cloudflare.'
+    }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+    });
+  }
+
+  const clientPin = request.headers.get('x-sync-pin') || request.headers.get('x-sync-secret');
+  if (!clientPin || clientPin.trim() !== configuredSecret) {
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'Chave de Acesso / PIN inválida. Verifique o PIN configurado no simulador.'
+    }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+    });
   }
 
   // 2. Acesso ao Storage KV da Cloudflare

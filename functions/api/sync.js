@@ -5,8 +5,8 @@
  * Configurações no painel do Cloudflare Pages:
  * 1. Storage: Criar um KV Namespace (ex: "AMORT_KV") e vinculá-lo em
  *    Settings -> Functions -> KV namespace bindings com a variável: AMORT_KV
- * 2. Segurança (Recomendado): Em Settings -> Environment variables,
- *    adicionar a variável: SYNC_PIN (ou SYNC_SECRET) com sua senha/PIN de acesso.
+ * 2. Configure SYNC_PIN (ou SYNC_SECRET) no ambiente do Worker. A sincronização
+ *    fica desativada quando não há uma chave configurada no servidor.
  */
 
 export async function onRequest(context) {
@@ -25,19 +25,27 @@ export async function onRequest(context) {
     return new Response(null, { headers: corsHeaders });
   }
 
-  // 1. Verificação de Chave de Acesso / PIN (se configurada no Cloudflare)
-  const configuredSecret = env.SYNC_PIN || env.SYNC_SECRET;
-  if (configuredSecret) {
-    const clientPin = request.headers.get('x-sync-pin') || request.headers.get('x-sync-secret');
-    if (!clientPin || clientPin.trim() !== configuredSecret.trim()) {
-      return new Response(JSON.stringify({
-        success: false,
-        error: 'Chave de Acesso / PIN inválida. Verifique o PIN configurado no simulador.'
-      }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
+  // 1. Require a server-side PIN; never expose the shared KV without authentication.
+  const configuredSecret = String(env.SYNC_PIN || '').trim() || String(env.SYNC_SECRET || '').trim();
+  if (!configuredSecret) {
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'Sincronização desativada: configure SYNC_PIN nas variáveis do Cloudflare.'
+    }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+    });
+  }
+
+  const clientPin = request.headers.get('x-sync-pin') || request.headers.get('x-sync-secret');
+  if (!clientPin || clientPin.trim() !== configuredSecret) {
+    return new Response(JSON.stringify({
+      success: false,
+      error: 'Chave de Acesso / PIN inválida. Verifique o PIN configurado no simulador.'
+    }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json', ...corsHeaders }
+    });
   }
 
   // 2. Acesso ao Storage KV da Cloudflare

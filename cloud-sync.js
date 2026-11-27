@@ -19,10 +19,17 @@ const cloudSync = {
   },
 
   setPin(pin) {
-    if (!pin) {
-      localStorage.removeItem(CLOUD_SYNC_KEYS.PIN);
+    const previousPin = this.getPin();
+    const normalizedPin = (pin || '').trim();
+    if (normalizedPin) {
+      localStorage.setItem(CLOUD_SYNC_KEYS.PIN, normalizedPin);
     } else {
-      localStorage.setItem(CLOUD_SYNC_KEYS.PIN, pin.trim());
+      localStorage.removeItem(CLOUD_SYNC_KEYS.PIN);
+    }
+
+    if (previousPin !== normalizedPin) {
+      localStorage.removeItem(CLOUD_SYNC_KEYS.LAST_SYNC);
+      localStorage.removeItem(CLOUD_SYNC_KEYS.LAST_REMOTE_TS);
     }
     this.updateStatusBadge();
   },
