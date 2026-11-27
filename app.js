@@ -668,6 +668,31 @@ function getPlansForInstallment(instNum) {
   });
 }
 
+function getAmortizationContributorsForInstallment(instNum) {
+  const contractStart = window.realLedgerState?.contract?.startDate || appState.date || '2025-02-26';
+  const realCycles = new Set();
+  const transactions = window.realLedgerState?.transactions || [];
+
+  transactions
+    .filter(transaction => transaction.type === 'amortization' && transaction.status !== 'Cancelada')
+    .forEach(transaction => {
+      const cycle = typeof window.getInstallmentCycleForDate === 'function'
+        ? window.getInstallmentCycleForDate(transaction.date, contractStart)
+        : Math.max(1,
+          (new Date(transaction.date + 'T00:00:00').getFullYear() - new Date(contractStart + 'T00:00:00').getFullYear()) * 12 +
+          (new Date(transaction.date + 'T00:00:00').getMonth() - new Date(contractStart + 'T00:00:00').getMonth()) +
+          (new Date(transaction.date + 'T00:00:00').getDate() > new Date(contractStart + 'T00:00:00').getDate() ? 1 : 0));
+      realCycles.add(Number(cycle));
+    });
+
+  appState.plans
+    .filter(plan => plan.isReal && plan.type === 'amortization')
+    .forEach(plan => realCycles.add(Number(plan.firstPayment)));
+
+  return getPlansForInstallment(instNum)
+    .filter(plan => Number(plan.frequency) <= 0 || !realCycles.has(Number(instNum)));
+}
+
 function getOverlappingPlansForPlan(plan, planIndex) {
   if (plan.type !== 'amortization') return [];
   const pStart = Number(plan.firstPayment);
@@ -692,6 +717,31 @@ function getOverlappingPlansForPlan(plan, planIndex) {
 }
 
 // Plan Management Rendering
+function formatMonthYearShort(dateStr) {
+  if (!dateStr) return '';
+  const date = new Date(`${dateStr.substring(0, 10)}T00:00:00`);
+  if (isNaN(date.getTime())) return '';
+  const months = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
+  return `${months[date.getMonth()]}/${String(date.getFullYear()).slice(-2)}`;
+}
+
+function getInstallmentMonthYear(installmentNumber) {
+  const schedule = appState.result?.simulationWithAmortizationTable || appState.result?.simulationTable || [];
+  const row = schedule.find(item => Number(item.installment) === Number(installmentNumber));
+  if (row?.date) return formatMonthYearShort(row.date);
+
+  if (!appState.date) return '';
+  const startDate = new Date(`${appState.date}T00:00:00`);
+  if (isNaN(startDate.getTime())) return '';
+  const month = startDate.getMonth() + Number(installmentNumber);
+  const dueDate = new Date(
+    startDate.getFullYear(),
+    month,
+    Math.min(startDate.getDate(), new Date(startDate.getFullYear(), month + 1, 0).getDate())
+  );
+  return formatMonthYearShort(dueDate.toISOString().substring(0, 10));
+}
+
 function renderPlanCard(p, origIndex) {
   let badgeClass = 'plan-badge-term';
   let badgeLabel = 'PRAZO';
@@ -702,9 +752,15 @@ function renderPlanCard(p, origIndex) {
     const isRecurr = p.frequency > 0;
     badgeClass = isRecurr ? 'plan-badge-term' : 'plan-badge-installment';
     badgeLabel = isRecurr ? 'RECORRENTE' : 'PONTUAL';
-    const freqText = isRecurr ? `a cada ${p.frequency} mês até parcela <b>${p.lastPayment}</b>` : '';
-    const targetLabel = p.subType === 'installment' ? '(reduz parcela)' : '(reduz prazo)';
-    desc = `Amortizando <span class="plan-val">${fmt.currency(p.value)}</span> por prazo a partir da parcela <b>${p.firstPayment}</b> ${freqText}`;
+    const targetLabel = p.subType === 'installment' ? 'reduzir o valor da parcela' : 'reduzir o prazo';
+    const startDateLabel = getInstallmentMonthYear(p.firstPayment);
+    const startDateSuffix = startDateLabel ? ` (${startDateLabel})` : '';
+    if (isRecurr) {
+      const frequencyText = p.frequency === 1 ? 'mensalmente' : `a cada ${p.frequency} parcelas`;
+      desc = `Amortização recorrente de <span class="plan-val">${fmt.currency(p.value)}</span> para ${targetLabel} a partir da parcela <b>${p.firstPayment}</b>${startDateSuffix}, ${frequencyText} até a parcela <b>${p.lastPayment}</b>`;
+    } else {
+      desc = `Amortização única de <span class="plan-val">${fmt.currency(p.value)}</span> para ${targetLabel} na parcela <b>${p.firstPayment}</b>${startDateSuffix}`;
+    }
 
     const overlaps = getOverlappingPlansForPlan(p, origIndex);
     if (overlaps.length > 0) {
@@ -872,7 +928,199 @@ function renderPlansList() {
   }
 
   container.innerHTML = html;
+  renderAmortizationTimeline();
 }
+
+function renderAmortizationTimeline(scheduleOverride) {
+  const container = document.getElementById('amortizationTimeline');
+  if (!container) return;
+
+  const schedule = (scheduleOverride ||
+    appState.result?.simulationWithAmortizationTable ||
+    appState.result?.simulationTable ||
+    [])
+    .filter(row => row.date && Number(row.installment) > 0)
+    .sort((a, b) => Number(a.installment) - Number(b.installment));
+  const events = schedule.filter(row => Number(row.amortization) > 0);
+
+  if (schedule.length === 0 || events.length === 0) {
+    container.innerHTML = '<div class="amort-timeline-empty">Calcule uma simulação com amortizações para visualizar a linha do tempo.</div>';
+    return;
+  }
+
+  const dateAtMidnight = date => new Date(`${String(date).substring(0, 10)}T00:00:00`);
+  const startTime = dateAtMidnight(schedule[0].date).getTime();
+  const endTime = dateAtMidnight(schedule[schedule.length - 1].date).getTime();
+  const duration = Math.max(1, endTime - startTime);
+  const timelineWidth = Math.max(760, (schedule.length - 1) * 32);
+  const toPosition = date => {
+    const time = dateAtMidnight(date).getTime();
+    return Math.max(0, Math.min(100, ((time - startTime) / duration) * 100));
+  };
+  const today = new Date();
+  const todayISO = today.toISOString().substring(0, 10);
+  const todayPosition = toPosition(todayISO);
+  const yearTicks = [];
+  let previousYear = '';
+
+  schedule.forEach(row => {
+    const year = String(row.date).substring(0, 4);
+    if (year !== previousYear) {
+      yearTicks.push({ year, position: toPosition(row.date) });
+      previousYear = year;
+    }
+  });
+
+  const yearTickHtml = yearTicks.map(tick => `
+    <span class="amort-timeline-year" style="left: ${tick.position}%;">${tick.year}</span>
+  `).join('');
+  const escapeTimelineText = value => String(value).replace(/[&<>"']/g, character => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[character]);
+  const eventDetails = events.map(row => ({
+    row,
+    contributors: getAmortizationContributorsForInstallment(Number(row.installment))
+      .filter(plan => Number(plan.value) > 0)
+  }));
+  const renderEventTooltip = ({ row, contributors }) => {
+    const eventDateISO = String(row.date).substring(0, 10);
+    const date = escapeTimelineText(fmt.dateISOToBR(eventDateISO));
+    const eventContributors = contributors.length > 0
+      ? contributors
+      : [{ name: 'Amortização aplicada', value: row.amortization, frequency: -1 }];
+    const plannedTotal = eventContributors.reduce((total, plan) => total + Number(plan.value || 0), 0);
+    const appliedTotal = Number(row.amortization) || 0;
+    const contributionItems = eventContributors.map(plan => {
+      const sourceType = plan.isReal ? 'REALIZADA' : Number(plan.frequency) > 0 ? 'RECORRENTE' : 'PONTUAL';
+      const name = escapeTimelineText(plan.name || 'Aporte de amortização');
+      return `
+        <div class="amort-timeline-tooltip-contribution">
+          <div>
+            <span class="amort-timeline-tooltip-kind">${sourceType}</span>
+            <span class="amort-timeline-tooltip-name">${name}</span>
+          </div>
+          <strong>${fmt.currency(plan.value)}</strong>
+        </div>
+      `;
+    }).join('');
+    const adjustmentNote = contributors.length > 0 && plannedTotal > appliedTotal + 0.01
+      ? '<p class="amort-timeline-tooltip-note">O valor aplicado foi limitado ao saldo disponível.</p>'
+      : '';
+
+    return `
+      <div class="amort-timeline-tooltip-heading">
+        <span>${eventDateISO < todayISO ? 'AMORTIZAÇÃO REALIZADA' : 'AMORTIZAÇÃO PREVISTA'}</span>
+        <strong>Parcela #${escapeTimelineText(row.installment)} <i>·</i> ${date}</strong>
+      </div>
+      <div class="amort-timeline-tooltip-list">
+        <div class="amort-timeline-tooltip-list-title">
+          ${eventContributors.length > 1 ? `Aportes acumulados (${eventContributors.length})` : 'Aporte desta parcela'}
+        </div>
+        ${contributionItems}
+      </div>
+      <div class="amort-timeline-tooltip-total">
+        <span>${eventContributors.length > 1 ? 'Total acumulado' : 'Total amortizado'}</span>
+        <strong>${fmt.currency(appliedTotal)}</strong>
+      </div>
+      ${adjustmentNote}
+    `;
+  };
+  const eventHtml = eventDetails.map(({ row }, index) => {
+    const monthYear = formatMonthYearShort(row.date);
+    const label = `${monthYear} (#${row.installment}) • ${fmt.currency(row.amortization)}`;
+    const stateClass = String(row.date).substring(0, 10) < todayISO ? 'past' : 'future';
+    return `
+      <button
+        type="button"
+        class="amort-timeline-point ${stateClass}"
+        style="left: ${toPosition(row.date)}%;"
+        data-event-index="${index}"
+        aria-label="${escapeTimelineText(label)}"
+        aria-describedby="amortTimelineTooltip"
+      ></button>
+    `;
+  }).join('');
+
+  container.innerHTML = `
+    <div class="amort-timeline-scroll" tabindex="0" aria-label="Linha do tempo horizontal das amortizações">
+      <div class="amort-timeline-track" style="width: ${timelineWidth}px;">
+        <div class="amort-timeline-axis"></div>
+        ${yearTickHtml}
+        <div class="amort-timeline-today" style="left: ${todayPosition}%;">
+          <span>HOJE<br>${fmt.dateISOToBR(todayISO)}</span>
+        </div>
+        ${eventHtml}
+        <div class="amort-timeline-endpoints">
+          <span>${formatMonthYearShort(schedule[0].date)}</span>
+          <span>${formatMonthYearShort(schedule[schedule.length - 1].date)}</span>
+        </div>
+      </div>
+    </div>
+    <div
+      class="amort-timeline-floating-card"
+      id="amortTimelineTooltip"
+      role="tooltip"
+      aria-hidden="true"
+      data-event-index="0"
+      hidden
+    >${renderEventTooltip(eventDetails[0])}</div>
+  `;
+
+  const tooltip = container.querySelector?.('#amortTimelineTooltip');
+  if (!tooltip) return;
+
+  const getEventPoint = event => event.target.closest?.('.amort-timeline-point');
+  const positionTooltip = (point, event) => {
+    const pointRect = point.getBoundingClientRect();
+    const tooltipRect = tooltip.getBoundingClientRect();
+    const x = Number.isFinite(event.clientX) ? event.clientX : pointRect.right;
+    const y = Number.isFinite(event.clientY) ? event.clientY : pointRect.top;
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    const left = Math.max(8, Math.min(x + 16, viewportWidth - tooltipRect.width - 8));
+    const top = Math.max(8, Math.min(y - tooltipRect.height - 14, viewportHeight - tooltipRect.height - 8));
+
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  };
+  const showEventTooltip = event => {
+    const point = getEventPoint(event);
+    if (!point) return;
+    const eventIndex = Number(point.dataset.eventIndex);
+    const details = eventDetails[eventIndex];
+    if (!details) return;
+
+    if (tooltip.dataset.eventIndex !== String(eventIndex)) {
+      tooltip.innerHTML = renderEventTooltip(details);
+      tooltip.dataset.eventIndex = String(eventIndex);
+    }
+    tooltip.hidden = false;
+    tooltip.setAttribute('aria-hidden', 'false');
+    positionTooltip(point, event);
+  };
+  const moveEventTooltip = event => {
+    const point = getEventPoint(event);
+    if (point && !tooltip.hidden) positionTooltip(point, event);
+  };
+  const hideEventTooltip = event => {
+    if (!getEventPoint(event)) return;
+    const relatedPoint = event.relatedTarget?.closest?.('.amort-timeline-point');
+    if (relatedPoint) return;
+    tooltip.hidden = true;
+    tooltip.setAttribute('aria-hidden', 'true');
+  };
+
+  container.onpointerover = showEventTooltip;
+  container.onpointermove = moveEventTooltip;
+  container.onpointerout = hideEventTooltip;
+  container.onfocusin = showEventTooltip;
+  container.onfocusout = hideEventTooltip;
+}
+
 window.renderPlansList = renderPlansList;
 
 window.deletePlan = function(index) {
@@ -1932,6 +2180,7 @@ function renderNextActions() {
   if (!appState.result) return;
   const amortTable = appState.result.simulationWithAmortizationTable || appState.result.simulationTable || [];
   const standardTable = appState.result.simulationTable || [];
+  renderAmortizationTimeline(amortTable);
   if (amortTable.length === 0) return;
 
   const today = new Date();

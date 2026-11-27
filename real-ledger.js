@@ -830,9 +830,13 @@ function recalculateRealLedger() {
         lastPaidDate = tx.date;
       } else {
         // Parcela projetada
-        const correctionIndex = Number(tx.correctionIndex) > 0 ? Number(tx.correctionIndex) : 1;
-        const correctedBalance = Math.round(balance * correctionIndex * 100) / 100;
-        balance = Math.max(0, Math.round((correctedBalance - amortVal) * 100) / 100);
+        if (tx.balanceSource === 'pdf' && tx.balanceAfter !== undefined && tx.balanceAfter !== null) {
+          balance = tx.balanceAfter;
+        } else {
+          const correctionIndex = Number(tx.correctionIndex) > 0 ? Number(tx.correctionIndex) : 1;
+          const correctedBalance = Math.round(balance * correctionIndex * 100) / 100;
+          balance = Math.max(0, Math.round((correctedBalance - amortVal) * 100) / 100);
+        }
         tx.balanceAfter = balance;
       }
     }
@@ -1347,6 +1351,7 @@ window.saveRealInstallmentModal = function() {
       tx.status = status;
       tx.description = `Parcela Mensal #${num}`;
       delete tx.balanceAfter;
+      delete tx.balanceSource;
     }
   } else {
     const newTx = {
@@ -1427,6 +1432,41 @@ window.renderRealLedger = function() {
   if (!metrics) {
     recalculateRealLedger();
   }
+  const contract = window.realLedgerState.contract;
+  const transactions = window.realLedgerState.transactions;
+  const lastPaidInstallmentNumber = transactions
+    .filter(tx => tx.type === 'installment' && tx.status === 'Paga')
+    .reduce((max, tx) => Math.max(max, Number(tx.installmentNumber) || 0), 0);
+  const nextInstallment = transactions
+    .filter(tx =>
+      tx.type === 'installment' &&
+      tx.status !== 'Paga' &&
+      tx.status !== 'Cancelada' &&
+      Number(tx.installmentNumber) > lastPaidInstallmentNumber
+    )
+    .sort((a, b) => Number(a.installmentNumber) - Number(b.installmentNumber))[0];
+  const nextInstallmentNumber = nextInstallment
+    ? nextInstallment.installmentNumber
+    : lastPaidInstallmentNumber + 1;
+  let nextDueDate = nextInstallment ? (nextInstallment.dueDate || nextInstallment.date) : null;
+  if (!nextDueDate && contract.startDate) {
+    const startDate = new Date(`${contract.startDate}T00:00:00`);
+    const month = startDate.getMonth() + nextInstallmentNumber;
+    const dueDate = new Date(
+      startDate.getFullYear(),
+      month,
+      Math.min(startDate.getDate(), new Date(startDate.getFullYear(), month + 1, 0).getDate())
+    );
+    nextDueDate = dueDate.toISOString().substring(0, 10);
+  }
+  const nextInstallmentValue = nextInstallment
+    ? (nextInstallment.totalPaid || (
+      (nextInstallment.amortization || 0) +
+      (nextInstallment.interest || 0) +
+      (nextInstallment.mip || 0) +
+      (nextInstallment.dfi || 0)
+    ))
+    : null;
 
   // 1. Render KPI Grid
   const kpiGrid = document.getElementById('realMetricsGrid');
@@ -1497,9 +1537,9 @@ window.renderRealLedger = function() {
           ${m.remainingTerm} parcelas
         </div>
         <div class="real-kpi-sub" style="display: flex; flex-direction: column; gap: 0.2rem;">
-          <div>🎯 <b>Próximo Vencimento:</b> 26/11/2026 (#21)</div>
-          <div>💰 <b>Valor Próxima Parcela:</b> R$ 2.714,95</div>
-          <div>📅 <b>Previsão no Banco:</b> 26/12/2034</div>
+          <div>🎯 <b>Próximo Vencimento:</b> ${nextDueDate ? `${window.fmt.dateISOToBR(nextDueDate)} (#${nextInstallmentNumber})` : '—'}</div>
+          <div>💰 <b>Valor Próxima Parcela:</b> ${nextInstallmentValue === null ? '—' : window.fmt.currency(nextInstallmentValue)}</div>
+          <div>📅 <b>Previsão no Banco:</b> ${contract.lastDueDate ? window.fmt.dateISOToBR(contract.lastDueDate) : '—'}</div>
         </div>
       </div>
     `;
@@ -2111,6 +2151,32 @@ function detectDivergences(extracted) {
     }
   });
 
+  const projectedInstallments = extracted.installments.filter(inst => inst.status !== 'Paga');
+  const hasProjectedInstallmentDifferences = projectedInstallments.some(inst => {
+    const match = currentTxs.find(t => t.type === 'installment' && t.installmentNumber === inst.installmentNumber);
+    return !match ||
+      match.status !== inst.status ||
+      (match.dueDate || match.date) !== inst.dueDate ||
+      Math.abs((match.amortization || 0) - inst.amortization) > 0.01 ||
+      Math.abs((match.interest || 0) - inst.interest) > 0.01 ||
+      Math.abs((match.correctionIndex || 0) - inst.correctionIndex) > 0.000001 ||
+      Math.abs((match.mip || 0) - inst.mip) > 0.01 ||
+      Math.abs((match.dfi || 0) - inst.dfi) > 0.01 ||
+      Math.abs((match.totalPaid || 0) - inst.totalAmount) > 0.01 ||
+      Math.abs((match.balanceAfter || 0) - inst.outstandingBalance) > 0.01;
+  });
+  if (projectedInstallments.length > 0 && hasProjectedInstallmentDifferences) {
+    divergences.push({
+      id: 'diff_projected_installments',
+      type: 'sync_projected_installments',
+      title: 'Parcelas Futuras Projetadas no DDC',
+      itemDesc: `${projectedInstallments.length} parcela(s) futura(s) serão sincronizadas com o PDF.`,
+      systemVal: 'Projeções ausentes ou diferentes no acompanhamento real',
+      pdfVal: `${projectedInstallments.length} parcela(s) projetada(s) encontradas`,
+      data: projectedInstallments
+    });
+  }
+
   // 2. Verificar novas amortizações extras
   extracted.amortizations.forEach((am, idx) => {
     const sameDate = currentTxs.filter(t => t.type === 'amortization' && t.date === am.date);
@@ -2300,6 +2366,7 @@ window.applyDivergenceDecisions = function() {
           monetaryCorrection: 0,
           totalPaid: inst.totalAmount,
           balanceAfter: inst.outstandingBalance,
+          balanceSource: 'pdf',
           status: 'Paga'
         });
       } else if (d.type === 'update_installment_status') {
@@ -2311,6 +2378,7 @@ window.applyDivergenceDecisions = function() {
           tx.amortization = inst.amortization;
           tx.interest = inst.interest;
           tx.balanceAfter = inst.outstandingBalance;
+          tx.balanceSource = 'pdf';
         }
       } else if (d.type === 'update_installment') {
         const inst = d.data;
@@ -2327,7 +2395,37 @@ window.applyDivergenceDecisions = function() {
           tx.operationAmount = inst.amortization;
           tx.totalPaid = inst.totalAmount;
           tx.balanceAfter = inst.outstandingBalance;
+          tx.balanceSource = 'pdf';
         }
+      } else if (d.type === 'sync_projected_installments') {
+        d.data.forEach(inst => {
+          let tx = window.realLedgerState.transactions.find(t =>
+            t.type === 'installment' && t.installmentNumber === inst.installmentNumber
+          );
+          if (!tx) {
+            tx = {
+              id: `inst_${inst.installmentNumber}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+              type: 'installment'
+            };
+            window.realLedgerState.transactions.push(tx);
+          }
+          tx.installmentNumber = inst.installmentNumber;
+          tx.dueDate = inst.dueDate;
+          tx.date = inst.dueDate;
+          tx.description = `Parcela Mensal #${inst.installmentNumber}`;
+          tx.amortization = inst.amortization;
+          tx.interest = inst.interest;
+          tx.correctionIndex = inst.correctionIndex;
+          tx.mip = inst.mip;
+          tx.dfi = inst.dfi;
+          tx.operationAmount = inst.amortization;
+          tx.proRataInterest = 0;
+          tx.monetaryCorrection = 0;
+          tx.totalPaid = inst.totalAmount;
+          tx.balanceAfter = inst.outstandingBalance;
+          tx.balanceSource = 'pdf';
+          tx.status = inst.status;
+        });
       } else if (d.type === 'new_amortization') {
         const am = d.data;
         window.realLedgerState.transactions.push({

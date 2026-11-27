@@ -631,6 +631,305 @@ button, input, select, textarea {
   border-radius: var(--radius-md);
 }
 
+.amortization-timeline-card {
+  margin-top: 1.25rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card-subtle);
+}
+
+.amortization-timeline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.amortization-timeline-header h3 {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
+
+.amortization-timeline-header p {
+  margin: 0.2rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.amortization-timeline-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.amortization-timeline-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.amort-legend-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+}
+
+.amort-legend-dot.past {
+  background: var(--primary-600);
+}
+
+.amort-legend-dot.future {
+  background: var(--success-600);
+}
+
+.amort-legend-line {
+  width: 2px;
+  height: 0.75rem;
+  background: #ef4444;
+}
+
+.amort-timeline-empty {
+  padding: 1.25rem 0.5rem;
+  color: var(--text-muted);
+  text-align: center;
+  font-size: 0.82rem;
+}
+
+.amort-timeline-scroll {
+  overflow-x: auto;
+  padding: 0.25rem 0.5rem 0.5rem;
+  scrollbar-width: thin;
+}
+
+.amort-timeline-track {
+  position: relative;
+  height: 6rem;
+  min-width: 100%;
+}
+
+.amort-timeline-axis {
+  position: absolute;
+  top: 2.55rem;
+  right: 0;
+  left: 0;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--border-color);
+}
+
+.amort-timeline-year {
+  position: absolute;
+  top: 3.65rem;
+  transform: translateX(-50%);
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+
+.amort-timeline-point {
+  position: absolute;
+  z-index: 2;
+  top: 2.28rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  padding: 0;
+  border: 2px solid var(--bg-card);
+  border-radius: 50%;
+  appearance: none;
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+
+.amort-timeline-point.past {
+  background: var(--primary-600);
+}
+
+.amort-timeline-point.future {
+  background: var(--success-600);
+}
+
+.amort-timeline-point:hover {
+  z-index: 5;
+  transform: translateX(-50%) scale(1.35);
+}
+
+.amort-timeline-point:focus-visible {
+  z-index: 6;
+  outline: 3px solid var(--border-focus);
+  outline-offset: 3px;
+  transform: translateX(-50%) scale(1.35);
+}
+
+.amort-timeline-today {
+  position: absolute;
+  z-index: 4;
+  top: 0.65rem;
+  bottom: 1.15rem;
+  width: 2px;
+  background: #ef4444;
+  pointer-events: none;
+}
+
+.amort-timeline-today span {
+  position: absolute;
+  top: -0.3rem;
+  left: 50%;
+  padding: 0.12rem 0.3rem;
+  border-radius: 4px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.58rem;
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.amort-timeline-endpoints {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-muted);
+  font-size: 0.68rem;
+}
+
+.amort-timeline-floating-card {
+  position: fixed;
+  z-index: 10000;
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(65vh, 360px);
+  overflow-y: auto;
+  padding: 0.9rem;
+  border: 1px solid var(--primary-500);
+  border-radius: var(--radius-md);
+  background: linear-gradient(145deg, var(--bg-card), var(--bg-card-subtle));
+  color: var(--text-main);
+  box-shadow: var(--shadow-xl);
+  pointer-events: none;
+  animation: amort-tooltip-appear 0.14s ease-out;
+}
+
+.amort-timeline-floating-card[hidden] {
+  display: none;
+}
+
+.amort-timeline-tooltip-heading {
+  display: grid;
+  gap: 0.3rem;
+  padding-bottom: 0.7rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.amort-timeline-tooltip-heading > span {
+  color: var(--text-accent-primary);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+}
+
+.amort-timeline-tooltip-heading > strong {
+  font-size: 0.9rem;
+}
+
+.amort-timeline-tooltip-heading i {
+  padding: 0 0.15rem;
+  color: var(--text-muted);
+  font-style: normal;
+}
+
+.amort-timeline-tooltip-list {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.7rem 0;
+}
+
+.amort-timeline-tooltip-list-title {
+  color: var(--text-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.amort-timeline-tooltip-contribution {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.amort-timeline-tooltip-contribution > div {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.amort-timeline-tooltip-kind {
+  color: var(--text-accent-primary);
+  font-size: 0.56rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.amort-timeline-tooltip-name {
+  overflow-wrap: anywhere;
+  color: var(--text-main);
+  font-size: 0.72rem;
+}
+
+.amort-timeline-tooltip-contribution > strong {
+  flex: 0 0 auto;
+  color: var(--text-main);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.amort-timeline-tooltip-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.amort-timeline-tooltip-total > span {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.amort-timeline-tooltip-total > strong {
+  color: var(--success-700);
+  font-size: 1rem;
+  white-space: nowrap;
+}
+
+.amort-timeline-tooltip-note {
+  margin-top: 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.65rem;
+}
+
+@keyframes amort-tooltip-appear {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* ==========================================================================
    CONQUISTA & HERO STATS BANNER
    ========================================================================== */

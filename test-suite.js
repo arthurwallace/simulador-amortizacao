@@ -272,9 +272,22 @@ async function runTestSuite() {
   console.log('--- Teste 3.1: Reconciliação dos valores oficiais do PDF ---');
   const originalLedgerState = window.realLedgerState;
   window.realLedgerState = {
-    contract: { loanAmount: 135310.81, totalTerm: 118, startDate: '2025-02-26' },
+    contract: { loanAmount: 135310.81, totalTerm: 114, startDate: '2025-02-26', lastDueDate: '2034-08-26' },
     transactions: [
       { id: 'init', type: 'contract_init', date: '2025-02-26', balanceAfter: 135310.81 },
+      ...Array.from({ length: 19 }, (_, index) => ({
+        id: `inst${index + 1}`,
+        type: 'installment',
+        installmentNumber: index + 1,
+        date: '2026-10-25',
+        dueDate: '2026-10-25',
+        amortization: 0,
+        interest: 0,
+        correctionIndex: 1,
+        totalPaid: 0,
+        balanceAfter: 135310.81,
+        status: 'Paga'
+      })),
       { id: 'inst20', type: 'installment', installmentNumber: 20, date: '2026-10-26', amortization: 1380.72, interest: 1316.53, correctionIndex: 1.001026, totalPaid: 2728.39, balanceAfter: 135310.81, status: 'Paga' },
       { id: 'amortNov', type: 'amortization', date: '2026-11-05', operationAmount: 3127.90, proRataInterest: 9.66, monetaryCorrection: 1.61, totalPaid: 3139.17, balanceAfter: 129066.76, status: 'Paga' },
       { id: 'inst21', type: 'installment', installmentNumber: 21, date: '2026-11-26', dueDate: '2026-11-26', amortization: 1380.72, interest: 1303.23, correctionIndex: 1, totalPaid: 2714.55, balanceAfter: 132549.37, status: 'Paga' }
@@ -283,19 +296,45 @@ async function runTestSuite() {
   };
   recalculateRealLedger();
   const reconciliationPdf = {
-    contract: {},
-    installments: [{
-      installmentNumber: 21,
-      dueDate: '2026-11-26',
-      amortization: 1408.57,
-      interest: 1275.25,
-      correctionIndex: 1.001599,
-      mip: 13.65,
-      dfi: 17.08,
-      status: 'Paga',
-      totalAmount: 2714.55,
-      outstandingBalance: 130996.99
-    }],
+    contract: { lastDueDate: '2034-08-26' },
+    installments: [
+      {
+        installmentNumber: 21,
+        dueDate: '2026-11-26',
+        amortization: 1408.57,
+        interest: 1275.25,
+        correctionIndex: 1.001599,
+        mip: 13.65,
+        dfi: 17.08,
+        status: 'Paga',
+        totalAmount: 2714.55,
+        outstandingBalance: 130996.99
+      },
+      {
+        installmentNumber: 22,
+        dueDate: '2026-12-26',
+        amortization: 1408.57,
+        interest: 1261.68,
+        correctionIndex: 1,
+        mip: 13.51,
+        dfi: 17.08,
+        status: 'Projetada',
+        totalAmount: 2700.84,
+        outstandingBalance: 129588.42
+      },
+      {
+        installmentNumber: 23,
+        dueDate: '2027-01-26',
+        amortization: 1408.57,
+        interest: 1248.12,
+        correctionIndex: 1,
+        mip: 13.36,
+        dfi: 17.08,
+        status: 'Projetada',
+        totalAmount: 2687.13,
+        outstandingBalance: 128179.85
+      }
+    ],
     amortizations: [{
       date: '2026-11-05',
       operationAmount: 3116.63,
@@ -312,6 +351,7 @@ async function runTestSuite() {
   window.realLedgerState.selectedDivergenceChoices = Object.fromEntries(reconciliationDiffs.map(d => [d.id, 'pdf']));
   window.applyDivergenceDecisions();
   const reconciledInstallment = window.realLedgerState.transactions.find(t => t.installmentNumber === 21);
+  const nextProjection = window.realLedgerState.transactions.find(t => t.installmentNumber === 22);
   const reconciledAmortization = window.realLedgerState.transactions.find(t => t.type === 'amortization' && t.date === '2026-11-05');
   if (
     reconciledInstallment.amortization !== 1408.57 ||
@@ -323,9 +363,31 @@ async function runTestSuite() {
   if (reconciledAmortization.operationAmount !== 3116.63 || reconciledAmortization.totalPaid !== 3127.90) {
     throw new Error('A reconciliação não aplicou o abatimento correto de juros e atualização da amortização');
   }
+  if (
+    !nextProjection ||
+    nextProjection.status !== 'Projetada' ||
+    nextProjection.balanceAfter !== 129588.42 ||
+    window.realLedgerState.metrics.remainingTerm !== 93
+  ) {
+    throw new Error('A reconciliação não sincronizou as parcelas projetadas restantes do PDF');
+  }
+  let renderedMetricsHtml = '';
+  const originalGetElementById = global.document.getElementById;
+  global.document.getElementById = id => id === 'realMetricsGrid'
+    ? { set innerHTML(value) { renderedMetricsHtml = value; } }
+    : originalGetElementById(id);
+  window.renderRealLedger();
+  global.document.getElementById = originalGetElementById;
+  if (
+    !renderedMetricsHtml.includes('26/12/2026 (#22)') ||
+    !renderedMetricsHtml.includes('R$ 2700,84') ||
+    !renderedMetricsHtml.includes('26/08/2034')
+  ) {
+    throw new Error('O painel deveria mostrar o próximo vencimento, valor e vencimento final dinâmicos');
+  }
   window.realLedgerState = originalLedgerState;
   recalculateRealLedger();
-  console.log('✅ Teste 3.1 passou com sucesso! Parcela #21, saldo e amortização foram atualizados pelo PDF!\n');
+  console.log('✅ Teste 3.1 passou com sucesso! Saldo, próxima parcela e projeções vieram do PDF!\n');
 
   // Teste 4: Detecção de Divergências
   console.log('--- Teste 4: Detecção de Divergências e Novos Lançamentos ---');
@@ -366,11 +428,13 @@ async function runTestSuite() {
   // Teste 5: Collapse de Planos (Passadas, Futuras, Taxas e Correções)
   console.log('--- Teste 5: Collapse de Amortizações e Taxas (Passadas e Futuras) ---');
   let renderedHtml = '';
+  let renderedTimelineHtml = '';
   global.document.getElementById = (id) => {
     return {
       set textContent(v) {},
       set innerHTML(html) {
         if (id === 'plansListContainer') renderedHtml = html;
+        if (id === 'amortizationTimeline') renderedTimelineHtml = html;
       }
     };
   };
@@ -399,6 +463,70 @@ async function runTestSuite() {
     throw new Error('Falha na estrutura ou ordem de collapse dos planos');
   }
   console.log('✅ Teste 5 passou com sucesso! Seções colapsáveis configuradas e ordenadas corretamente!\n');
+
+  const savedAppState = window.appState;
+  const savedPlans = savedAppState.plans;
+  const savedResult = savedAppState.result;
+  const savedRealLedgerState = window.realLedgerState;
+  window.realLedgerState = { transactions: [], contract: { startDate: '2025-02-26' } };
+  savedAppState.plans = [
+    {
+      id: 'recurring-amort-test',
+      type: 'amortization',
+      subType: 'term',
+      name: 'Aporte recorrente',
+      value: 2800,
+      firstPayment: 22,
+      lastPayment: 40,
+      frequency: 1
+    },
+    {
+      id: 'single-amort-test',
+      type: 'amortization',
+      subType: 'term',
+      name: 'Aporte pontual de 13º',
+      value: 12000,
+      firstPayment: 22,
+      lastPayment: 22,
+      frequency: -1
+    }
+  ];
+  savedAppState.result = {
+    simulationWithAmortizationTable: [
+      { installment: 21, date: '2026-11-26', amortization: 0 },
+      {
+        installment: 22,
+        date: '2026-12-26',
+        amortization: 14800
+      }
+    ]
+  };
+  window.renderPlansList();
+  if (
+    !renderedHtml.includes('Amortização única') ||
+    !renderedHtml.includes('parcela <b>22</b> (DEZ/26)') ||
+    !renderedTimelineHtml.includes('HOJE') ||
+    !renderedTimelineHtml.includes('DEZ/26 (#22)') ||
+    !renderedTimelineHtml.includes('amortTimelineTooltip') ||
+    !renderedTimelineHtml.includes('aria-describedby="amortTimelineTooltip"') ||
+    !renderedTimelineHtml.includes('Aportes acumulados (2)') ||
+    !renderedTimelineHtml.includes('Aporte recorrente') ||
+    !renderedTimelineHtml.includes('Aporte pontual de 13º') ||
+    !renderedTimelineHtml.includes('2.800,00') ||
+    !renderedTimelineHtml.includes('12.000,00') ||
+    !renderedTimelineHtml.includes('14.800,00') ||
+    !renderedTimelineHtml.includes('class="amort-timeline-floating-card"') ||
+    !renderedTimelineHtml.includes('aria-hidden="true"') ||
+    !renderedTimelineHtml.includes('data-event-index="0"') ||
+    !renderedTimelineHtml.includes('hidden\n    >')
+  ) {
+    throw new Error('O card flutuante não listou corretamente os aportes acumulados e o total');
+  }
+  savedAppState.plans = savedPlans;
+  savedAppState.result = savedResult;
+  window.realLedgerState = savedRealLedgerState;
+  window.renderPlansList();
+  console.log('✅ Teste 5.1 passou com sucesso! Card flutuante e aportes acumulados renderizados!\n');
 
   // Teste 6: Batimento de Precisão com a API Externa
   console.log('--- Teste 6: Batimento de Precisão do Motor Local vs API Externa ---');
